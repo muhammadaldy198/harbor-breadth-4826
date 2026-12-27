@@ -57,6 +57,7 @@ laddered = set()
 anchored = False
 anchor_live = set()
 eqcurve_done = False
+core_locked = set()
 probe_sell_bar = None
 peak_equity = None
 trade_count = 0
@@ -149,6 +150,22 @@ def on_batch(state, batch):
                 bought += 1
         if bought:
             eqcurve_done = True
+
+    # Core profit lock: a majors position up 4% over cost sells half
+    # once, banking beta gains instead of riding them back down.
+    for symbol in CORE:
+        held = state.positions.get(symbol)
+        if held is None or symbol in core_locked:
+            continue
+        price = state.close(symbol)
+        if price is None or held.cost <= 0:
+            continue
+        spec = state.symbols[symbol]
+        scale = 10 ** (spec["qty_scale"] + spec["price_scale"] - state.hello["capital"]["quote_scale"])
+        cost_price = held.cost * scale // max(held.qty, 1)
+        if cost_price > 0 and price >= cost_price * 1.04:
+            orders.append(_sell(symbol, held.qty // 2))
+            core_locked.add(symbol)
 
     # Wash seats: exits first, on bank, stop, trailing giveback, or age.
     selling = {o["symbol"] for o in orders if o["side"] == "sell"}
