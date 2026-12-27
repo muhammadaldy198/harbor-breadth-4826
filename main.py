@@ -135,6 +135,12 @@ def on_batch(state, batch):
                 if state.close(symbol) is not None and spend(symbol, ANCHOR_EACH):
                     anchor_live.add(symbol)
                     bought += 1
+            # Anchor diversification: the same trending signal also
+            # buys the Solana-native beta trio, so the ramp is not
+            # concentrated in the slowest major.
+            for symbol in ("SOL", "JITOSOL", "RAY"):
+                if state.close(symbol) is not None and spend(symbol, 0.12):
+                    bought += 1
             if bought:
                 anchored = True
 
