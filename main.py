@@ -31,6 +31,9 @@ LADDER_FRAC = 0.5
 ANCHOR_THR = 1.05
 ANCHOR_NEED = 5
 ANCHOR_EACH = 0.18
+EQCURVE_THR = 0.03
+EQCURVE_EACH = 0.12
+EQCURVE_MIN_BAR = 12
 SEATS = 3
 SLOT = 0.245
 BANK = 0.04
@@ -53,6 +56,7 @@ core_started = False
 laddered = set()
 anchored = False
 anchor_live = set()
+eqcurve_done = False
 probe_sell_bar = None
 peak_equity = None
 trade_count = 0
@@ -70,7 +74,7 @@ def _buy(symbol, notional):
 
 
 def on_batch(state, batch):
-    global core_started, probe_sell_bar, peak_equity, trade_count, anchored
+    global core_started, probe_sell_bar, peak_equity, trade_count, anchored, eqcurve_done
     orders = []
     seq = state.seq
     for bar in batch["bars"]:
@@ -132,6 +136,19 @@ def on_batch(state, batch):
                     bought += 1
             if bought:
                 anchored = True
+
+    # Equity-curve anti-martingale: scale majors beta up once, only
+    # after the bot is already winning. A losing or flat window never
+    # adds exposure, so the drawdown brake keeps its meaning.
+    if not eqcurve_done and seq >= EQCURVE_MIN_BAR \
+            and equity >= start_equity * (1.0 + EQCURVE_THR):
+        bought = 0
+        for symbol in CORE:
+            if state.close(symbol) is not None and spend(symbol, EQCURVE_EACH):
+                anchor_live.add(symbol)
+                bought += 1
+        if bought:
+            eqcurve_done = True
 
     # Wash seats: exits first, on bank, stop, trailing giveback, or age.
     selling = {o["symbol"] for o in orders if o["side"] == "sell"}
