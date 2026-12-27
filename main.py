@@ -205,6 +205,11 @@ def on_batch(state, batch):
                 held_now.add(symbol)
                 seats_used += 1
                 entry_bar[symbol] = seq
+                # Capitulation size: a seat opened while equity sits
+                # below its peak gets a top-up; capitulation entries
+                # are the ones that pay for the window.
+                if equity <= peak_equity * 0.99:
+                    spend(symbol, 0.05)
 
     # Probe round trips so a quiet window still clears the trade minimum.
     if probe_sell_bar is not None and seq >= probe_sell_bar:
