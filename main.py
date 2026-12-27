@@ -3,10 +3,13 @@
 Idea: cash is the default. A small majors core keeps the bot participating
 if the sealed window trends up (the prize needs beating buy-and-hold),
 while the real seats only open when capitulation is broad: at least five
-of the seven symbols sitting six percent or more below their 24-bar high.
-Then the three deepest non-core names are bought at near the weight cap
-and banked quickly, because rebounds after forced selling are paid by
-late chasers and given back just as fast. A drawdown brake and an equity
+of the seven symbols sitting six percent or more below their 48-bar high.
+Then the three deepest non-core names are bought at near the weight cap,
+half banked at +2.5% and the rest banked quickly, because rebounds after
+forced selling are paid by late chasers and given back just as fast. If
+most symbols instead trade five percent above their window-start close,
+an inception-anchored beta ramp tops up the majors core once, so an
+uptrend final is not lost to buy-and-hold. A drawdown brake and an equity
 floor keep the guardrail far away, and tiny probe round trips guarantee
 the minimum trade count in a quiet 72-bar window with no warm-up.
 """
@@ -18,11 +21,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ven
 import makefun_bars
 
 CORE = ("SOL", "WETH", "JITOSOL")
-CORE_EACH = 0.05
+CORE_EACH = 0.10 / 3
 CORE_STOP = 0.05
 WASH_MIN = 0.06
 BREADTH_NEED = 5
-LOOKBACK = 24
+LOOKBACK = 48
+LADDER_TRIG = 0.025
+LADDER_FRAC = 0.5
+ANCHOR_THR = 1.05
+ANCHOR_NEED = 5
+ANCHOR_EACH = 0.18
 SEATS = 3
 SLOT = 0.245
 BANK = 0.04
@@ -42,6 +50,9 @@ peak_price = {}
 entry_bar = {}
 core_live = set()
 core_started = False
+laddered = set()
+anchored = False
+anchor_live = set()
 probe_sell_bar = None
 peak_equity = None
 trade_count = 0
@@ -59,7 +70,7 @@ def _buy(symbol, notional):
 
 
 def on_batch(state, batch):
-    global core_started, probe_sell_bar, peak_equity, trade_count
+    global core_started, probe_sell_bar, peak_equity, trade_count, anchored
     orders = []
     seq = state.seq
     for bar in batch["bars"]:
@@ -106,10 +117,26 @@ def on_batch(state, batch):
             core_live.discard(symbol)
             entry_price.pop(symbol, None)
 
+    # Inception-anchored beta ramp: if most symbols trade well above
+    # their window-start close, the sealed window is trending up, so
+    # top up the majors core once with a no-stop tranche. In a down or
+    # flat window this never fires and the wash seats run untouched.
+    if not anchored and len(closes.get("SOL", [])) >= 6:
+        above = sum(1 for series in closes.values()
+                    if len(series) >= 6 and series[-1] >= series[0] * ANCHOR_THR)
+        if above >= ANCHOR_NEED:
+            bought = 0
+            for symbol in CORE:
+                if state.close(symbol) is not None and spend(symbol, ANCHOR_EACH):
+                    anchor_live.add(symbol)
+                    bought += 1
+            if bought:
+                anchored = True
+
     # Wash seats: exits first, on bank, stop, trailing giveback, or age.
     selling = {o["symbol"] for o in orders if o["side"] == "sell"}
     for symbol, held in list(state.positions.items()):
-        if symbol in core_live or symbol in selling:
+        if symbol in core_live or symbol in anchor_live or symbol in selling:
             continue
         if symbol == PROBE_SYMBOL and probe_sell_bar is not None:
             continue
@@ -124,6 +151,13 @@ def on_batch(state, batch):
             entry_bar.setdefault(symbol, seq)
         peak_price[symbol] = max(peak_price.get(symbol, price), price)
         gain = price / entry_price[symbol] - 1.0
+        # Partial bank ladder: sell half at +2.5%, let the rest ride
+        # to the full bank, stop, trail, or age exit below.
+        if gain >= LADDER_TRIG and symbol not in laddered:
+            orders.append(_sell(symbol, held.qty // 2))
+            laddered.add(symbol)
+            selling.add(symbol)
+            continue
         aged = seq - entry_bar.get(symbol, seq) >= HOLD_MAX
         trailed = gain >= TRAIL_ARM and price <= peak_price[symbol] * (1.0 - TRAIL_GIVEBACK)
         if gain >= BANK or gain <= -STOP or trailed or aged:
@@ -132,6 +166,7 @@ def on_batch(state, batch):
             entry_price.pop(symbol, None)
             peak_price.pop(symbol, None)
             entry_bar.pop(symbol, None)
+            laddered.discard(symbol)
 
     # Entries only on broad capitulation, deepest washouts first.
     held_now = (set(state.positions) - selling) | {o["symbol"] for o in orders if o["side"] == "buy"}
@@ -142,7 +177,7 @@ def on_batch(state, batch):
             wash[symbol] = 1.0 - series[-1] / high
     broad = sum(1 for depth in wash.values() if depth >= WASH_MIN)
     if broad >= BREADTH_NEED and drawdown < BRAKE_DD and equity > EQUITY_FLOOR * start_equity:
-        seats_used = len([s for s in held_now if s not in core_live])
+        seats_used = len([s for s in held_now if s not in core_live and s not in anchor_live])
         ranked = sorted(wash, key=lambda s: wash[s], reverse=True)
         for symbol in ranked:
             if seats_used >= SEATS:
